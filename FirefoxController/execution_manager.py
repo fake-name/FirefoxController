@@ -881,6 +881,12 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
                             if context_id:
                                 event_queue = self.get_event_queue_for_context(context_id)
                                 event_queue.put(response)
+                            elif method.startswith("network."):
+                                # No context — route to all logging-enabled contexts
+                                with self.logging_contexts_lock:
+                                    for ctx in self.logging_enabled_contexts:
+                                        event_queue = self.get_event_queue_for_context(ctx)
+                                        event_queue.put(response)
                         # Continue waiting for our response
                         continue
 
@@ -983,9 +989,16 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
                                     event_queue.put(response)
                                     events_received += 1
                                 else:
-                                    # No context - this is a global event, queue for all tabs
-                                    # or just log and ignore
-                                    self.log.debug("Received event without context: {}".format(method))
+                                    # No context - route network events to all logging-enabled contexts
+                                    if method.startswith("network."):
+                                        with self.logging_contexts_lock:
+                                            for ctx in self.logging_enabled_contexts:
+                                                event_queue = self.get_event_queue_for_context(ctx)
+                                                event_queue.put(response)
+                                                events_received += 1
+                                        self.log.debug("Routed {} to all logging-enabled contexts".format(method))
+                                    else:
+                                        self.log.debug("Received event without context: {}".format(method))
                         elif "id" in response:
                             # This is a response to a command - these aren't context-specific
                             # Put in the first available queue or handle separately

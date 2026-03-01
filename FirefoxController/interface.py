@@ -719,19 +719,20 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
                     break
 
             # Fetch the response data using network.getData
+            content = b''
             try:
                 # Use our data collector to get the response body
-                params = {
+                get_data_params = {
                     'dataType': 'response',
                     'request': request_id
                 }
                 # Include collector ID to ensure we get data from this tab's collector
                 if self._data_collector_id:
-                    params['collector'] = self._data_collector_id
+                    get_data_params['collector'] = self._data_collector_id
 
                 data_response = self.manager._send_message({
                     'method': 'network.getData',
-                    'params': params
+                    'params': get_data_params
                 })
 
                 # Extract the response body
@@ -751,24 +752,25 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
                             import base64
                             content = base64.b64decode(bytes_value.get("value", ""))
                         else:
-                            # Unknown format
-                            self.log.warning("Unknown bytes type: {}".format(value_type))
-                            return
-
-                        # Store in cache
-                        self._request_log_cache[url] = {
-                            'url': url,
-                            'mimetype': mimetype,
-                            'content': content
-                        }
-
-                        self.log.debug("Cached response for URL: {} ({} bytes)".format(url, len(content)))
+                            self.log.warning("Unknown bytes type for {}: {}".format(url, value_type))
+                    else:
+                        self.log.warning("No bytes in getData result for {}: {}".format(url, result))
+                else:
+                    self.log.warning("getData failed for {}: {}".format(url, data_response))
 
             except Exception as e:
-                self.log.debug("Failed to fetch response data for {}: {}".format(url, e))
+                self.log.warning("Failed to fetch response data for {}: {}".format(url, e))
+
+            # Always store in cache so get_fetched_urls() reflects what was seen
+            self._request_log_cache[url] = {
+                'url': url,
+                'mimetype': mimetype,
+                'content': content
+            }
+            self.log.debug("Cached response for URL: {} ({} bytes)".format(url, len(content)))
 
         except Exception as e:
-            self.log.debug("Error handling responseCompleted event: {}".format(e))
+            self.log.warning("Error handling responseCompleted event: {}".format(e))
 
     def enable_request_logging(self):
         """
@@ -819,6 +821,19 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             # Track this context as having logging enabled
             with self.manager.logging_contexts_lock:
                 self.manager.logging_enabled_contexts.add(context)
+
+            # Clear any stale events from the queue for this context
+            # This ensures we only process events that arrive AFTER logging is enabled
+            event_queue = self.manager.get_event_queue_for_context(context)
+            stale_count = 0
+            while not event_queue.empty():
+                try:
+                    event_queue.get_nowait()
+                    stale_count += 1
+                except:
+                    break
+            if stale_count > 0:
+                self.log.debug("Cleared {} stale events from queue".format(stale_count))
 
             self._request_logging_enabled = True
             self.log.info("Request logging enabled - call poll_events() to process responses")

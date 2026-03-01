@@ -45,12 +45,20 @@ def _generate_random_bytes(seed: int, offset: int, length: int) -> bytes:
 
 class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     """Custom request handler for test pages"""
-    
+    __test__ = False  # Not a pytest test class
+
     def __init__(self, *args, **kwargs):
         # Use the tests/html_pages directory as the base directory
         tests_dir = os.path.dirname(os.path.abspath(__file__))
         html_pages_dir = os.path.join(tests_dir, "html_pages")
         super().__init__(*args, directory=html_pages_dir, **kwargs)
+
+    def end_headers(self):
+        """Add cache-control headers to prevent browser caching during tests"""
+        self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+        self.send_header('Pragma', 'no-cache')
+        self.send_header('Expires', '0')
+        super().end_headers()
     
     def do_HEAD(self):
         """Handle HEAD requests - call do_GET but don't send body"""
@@ -456,6 +464,7 @@ class _ReusableTCPServer(socketserver.TCPServer):
 
 class TestServer:
     """Test server that can be started and stopped"""
+    __test__ = False  # Not a pytest test class
 
     def __init__(self, port=9000):
         self.port = port
@@ -526,9 +535,19 @@ class TestServer:
         except:
             pass
     
-    def get_url(self, path=""):
-        """Get full URL for a path"""
-        return "{}{}".format(self.base_url, path)
+    def get_url(self, path="", cache_bust=False):
+        """Get full URL for a path
+
+        Args:
+            path: The URL path
+            cache_bust: If True, add a unique query parameter to prevent caching
+        """
+        url = "{}{}".format(self.base_url, path)
+        if cache_bust:
+            import uuid
+            separator = "&" if "?" in url else "?"
+            url = "{}{}nocache={}".format(url, separator, uuid.uuid4().hex[:8])
+        return url
     
     def __enter__(self):
         """Context manager entry"""

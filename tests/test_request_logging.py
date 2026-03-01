@@ -16,6 +16,18 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from test_server import TestServer
 
 
+def _poll_until_urls(interface, min_count, timeout=5.0, poll_interval=0.3):
+    """Poll for events until at least min_count URLs are captured, or timeout."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        interface.poll_events(timeout=poll_interval)
+        if len(interface.get_fetched_urls()) >= min_count:
+            return
+        time.sleep(0.1)
+    # One final poll
+    interface.poll_events(timeout=poll_interval)
+
+
 def test_request_logging_basic():
     """Test basic request logging functionality"""
 
@@ -35,11 +47,12 @@ def test_request_logging_basic():
             # Enable request logging
             firefox.enable_request_logging()
 
-            # Navigate to a test page
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/simple"), timeout=15)
+            # Navigate to a test page (use cache_bust to prevent browser caching)
+            simple_url = test_server.get_url("/simple", cache_bust=True)
+            firefox.blocking_navigate_and_get_source(simple_url, timeout=15)
 
-            # Wait a bit for events to be processed
-            firefox.poll_events()
+            # Wait for events to be captured
+            _poll_until_urls(firefox, 1)
 
             # Get list of fetched URLs
             fetched_urls = firefox.get_fetched_urls()
@@ -49,7 +62,7 @@ def test_request_logging_basic():
             assert len(fetched_urls) > 0, "Should have captured at least one request"
 
             # Get content for the main page URL
-            main_page_url = test_server.get_url("/simple")
+            main_page_url = simple_url
             content = firefox.get_content_for_url(main_page_url)
 
             if content:
@@ -75,8 +88,8 @@ def test_request_logging_basic():
             assert len(fetched_urls_after_clear) == 0, "Cache should be empty after clearing"
 
             # Navigate to another page to test that logging still works
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/javascript"), timeout=15)
-            firefox.poll_events()
+            firefox.blocking_navigate_and_get_source(test_server.get_url("/javascript", cache_bust=True), timeout=15)
+            _poll_until_urls(firefox, 1)
 
             fetched_urls_after_nav = firefox.get_fetched_urls()
             assert len(fetched_urls_after_nav) > 0, "Should have captured requests after clearing cache"
@@ -113,8 +126,8 @@ def test_request_logging_multiple_resources():
             # Enable request logging
             firefox.enable_request_logging()
 
-            # Navigate to a page (which may load multiple resources)
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/dom"), timeout=15)
+            # Navigate to a page (use cache_bust to prevent browser caching)
+            firefox.blocking_navigate_and_get_source(test_server.get_url("/dom", cache_bust=True), timeout=15)
 
             # Wait for all resources to load
             firefox.poll_events()
@@ -159,9 +172,9 @@ def test_request_logging_disable_clears_cache():
             # Enable request logging
             firefox.enable_request_logging()
 
-            # Navigate to a test page
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/simple"), timeout=15)
-            firefox.poll_events()
+            # Navigate to a test page (use cache_bust to prevent browser caching)
+            firefox.blocking_navigate_and_get_source(test_server.get_url("/simple", cache_bust=True), timeout=15)
+            _poll_until_urls(firefox, 1)
 
             # Should have captured some URLs
             fetched_urls = firefox.get_fetched_urls()
@@ -176,8 +189,8 @@ def test_request_logging_disable_clears_cache():
 
             # Re-enable and verify it still works
             firefox.enable_request_logging()
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/javascript"), timeout=15)
-            firefox.poll_events()
+            firefox.blocking_navigate_and_get_source(test_server.get_url("/javascript", cache_bust=True), timeout=15)
+            _poll_until_urls(firefox, 1)
 
             fetched_urls_after_reenable = firefox.get_fetched_urls()
             assert len(fetched_urls_after_reenable) > 0, "Should capture requests after re-enabling"
@@ -204,23 +217,23 @@ def test_request_logging_multiple_tabs_independent():
             headless=False
         ) as firefox:
 
-            # Navigate main tab to a page
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/simple"), timeout=15)
+            # Navigate main tab to a page (use cache_bust to prevent browser caching)
+            firefox.blocking_navigate_and_get_source(test_server.get_url("/simple", cache_bust=True), timeout=15)
 
             # Create a second tab
-            tab2 = firefox.new_tab(test_server.get_url("/javascript"))
+            tab2 = firefox.new_tab(test_server.get_url("/javascript", cache_bust=True))
             firefox.poll_events()
 
             # Enable logging on main tab only
             firefox.enable_request_logging()
 
             # Navigate main tab - should be logged
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/dom"), timeout=15)
-            firefox.poll_events()
+            firefox.blocking_navigate_and_get_source(test_server.get_url("/dom", cache_bust=True), timeout=15)
+            _poll_until_urls(firefox, 1)
 
             # Navigate tab2 - should NOT be logged (logging not enabled on tab2)
-            tab2.blocking_navigate_and_get_source(test_server.get_url("/cookies"), timeout=15)
-            tab2.poll_events()
+            tab2.blocking_navigate_and_get_source(test_server.get_url("/cookies", cache_bust=True), timeout=15)
+            firefox.poll_events()
 
             # Check main tab has captured URLs
             main_tab_urls = firefox.get_fetched_urls()
@@ -236,8 +249,8 @@ def test_request_logging_multiple_tabs_independent():
             tab2.enable_request_logging()
 
             # Navigate tab2 again - should now be logged
-            tab2.blocking_navigate_and_get_source(test_server.get_url("/form"), timeout=15)
-            tab2.poll_events()
+            tab2.blocking_navigate_and_get_source(test_server.get_url("/form", cache_bust=True), timeout=15)
+            _poll_until_urls(tab2, 1)
 
             # Check tab2 now has captured URLs
             tab2_urls_after = tab2.get_fetched_urls()
@@ -280,9 +293,9 @@ def test_request_logging_multiple_tabs_all_enabled():
             headless=False
         ) as firefox:
 
-            # Create three tabs
-            tab2 = firefox.new_tab(test_server.get_url("/javascript"))
-            tab3 = firefox.new_tab(test_server.get_url("/cookies"))
+            # Create three tabs (use cache_bust to prevent browser caching)
+            tab2 = firefox.new_tab(test_server.get_url("/javascript", cache_bust=True))
+            tab3 = firefox.new_tab(test_server.get_url("/cookies", cache_bust=True))
 
             # Enable logging on all tabs
             firefox.enable_request_logging()
@@ -290,12 +303,14 @@ def test_request_logging_multiple_tabs_all_enabled():
             tab3.enable_request_logging()
 
             # Navigate all tabs to different pages
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/simple"), timeout=15)
-            tab2.blocking_navigate_and_get_source(test_server.get_url("/dom"), timeout=15)
-            tab3.blocking_navigate_and_get_source(test_server.get_url("/form"), timeout=15)
+            firefox.blocking_navigate_and_get_source(test_server.get_url("/simple", cache_bust=True), timeout=15)
+            tab2.blocking_navigate_and_get_source(test_server.get_url("/dom", cache_bust=True), timeout=15)
+            tab3.blocking_navigate_and_get_source(test_server.get_url("/form", cache_bust=True), timeout=15)
 
-            # Wait for all to complete
-            tab3.poll_events()
+            # Wait for all tabs to capture their events
+            _poll_until_urls(firefox, 1)
+            _poll_until_urls(tab2, 1)
+            _poll_until_urls(tab3, 1)
 
             # Get URLs from all tabs
             tab1_urls = firefox.get_fetched_urls()
@@ -349,17 +364,18 @@ def test_request_logging_disable_one_tab_others_continue():
             headless=False
         ) as firefox:
 
-            # Create two tabs
-            tab2 = firefox.new_tab(test_server.get_url("/javascript"))
+            # Create two tabs (use cache_bust to prevent browser caching between test runs)
+            tab2 = firefox.new_tab(test_server.get_url("/javascript", cache_bust=True))
 
             # Enable logging on both tabs
             firefox.enable_request_logging()
             tab2.enable_request_logging()
 
             # Navigate both tabs
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/simple"), timeout=15)
-            tab2.blocking_navigate_and_get_source(test_server.get_url("/dom"), timeout=15)
-            firefox.poll_events()
+            firefox.blocking_navigate_and_get_source(test_server.get_url("/simple", cache_bust=True), timeout=15)
+            tab2.blocking_navigate_and_get_source(test_server.get_url("/dom", cache_bust=True), timeout=15)
+            _poll_until_urls(firefox, 1)
+            _poll_until_urls(tab2, 1)
 
             # Both should have content
             tab1_urls = firefox.get_fetched_urls()
@@ -375,9 +391,9 @@ def test_request_logging_disable_one_tab_others_continue():
             firefox.disable_request_logging()
 
             # Navigate both tabs again
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/cookies"), timeout=15)
-            tab2.blocking_navigate_and_get_source(test_server.get_url("/form"), timeout=15)
-            firefox.poll_events()
+            firefox.blocking_navigate_and_get_source(test_server.get_url("/cookies", cache_bust=True), timeout=15)
+            tab2.blocking_navigate_and_get_source(test_server.get_url("/form", cache_bust=True), timeout=15)
+            _poll_until_urls(tab2, len(tab2_urls) + 1)
 
             # Tab1 should have no URLs (logging disabled and cache cleared)
             tab1_urls_after = firefox.get_fetched_urls()
@@ -560,12 +576,12 @@ def test_request_logging_async_fetch():
             # Enable request logging
             firefox.enable_request_logging()
 
-            # Navigate to page that performs async fetch
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/async-fetch"), timeout=15)
+            # Navigate to page that performs async fetch (use cache_bust to prevent browser caching)
+            firefox.blocking_navigate_and_get_source(test_server.get_url("/async-fetch", cache_bust=True), timeout=15)
 
             # Wait for async fetch to complete (page waits 500ms then fetches)
             time.sleep(1)
-            firefox.poll_events()
+            _poll_until_urls(firefox, 2)
 
             # Get fetched URLs
             fetched_urls = firefox.get_fetched_urls()
