@@ -28,6 +28,19 @@ def _poll_until_urls(interface, min_count, timeout=5.0, poll_interval=0.3):
     interface.poll_events(timeout=poll_interval)
 
 
+def _poll_until_url_match(interface, url_substring, timeout=8.0, poll_interval=0.3):
+    """Poll for events until a URL containing url_substring is captured, or timeout."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        interface.poll_events(timeout=poll_interval)
+        if any(url_substring in u for u in interface.get_fetched_urls()):
+            return True
+        time.sleep(0.1)
+    # One final poll
+    interface.poll_events(timeout=poll_interval)
+    return any(url_substring in u for u in interface.get_fetched_urls())
+
+
 def test_request_logging_basic():
     """Test basic request logging functionality"""
 
@@ -580,8 +593,7 @@ def test_request_logging_async_fetch():
             firefox.blocking_navigate_and_get_source(test_server.get_url("/async-fetch", cache_bust=True), timeout=15)
 
             # Wait for async fetch to complete (page waits 500ms then fetches)
-            time.sleep(1)
-            _poll_until_urls(firefox, 2)
+            _poll_until_url_match(firefox, '/api/data')
 
             # Get fetched URLs
             fetched_urls = firefox.get_fetched_urls()
@@ -639,8 +651,7 @@ def test_request_logging_async_xhr():
             firefox.blocking_navigate_and_get_source(test_server.get_url("/async-xhr"), timeout=15)
 
             # Wait for async XHR to complete
-            time.sleep(1)
-            firefox.poll_events()
+            _poll_until_url_match(firefox, '/api/text')
 
             # Get fetched URLs
             fetched_urls = firefox.get_fetched_urls()
@@ -692,12 +703,7 @@ def test_request_logging_multiple_async_requests():
 
             # Wait for all async fetches to complete
             # Fetch 1: immediate, Fetch 2: after 500ms, Fetch 3: after 1000ms + 1s API delay
-            for _ in range(5):
-                firefox.poll_events()
-                time.sleep(0.5)
-
-            # Poll one more time to capture any events that arrived during the last sleep
-            firefox.poll_events()
+            _poll_until_url_match(firefox, '/api/delayed', timeout=10.0)
 
             # Get fetched URLs
             fetched_urls = firefox.get_fetched_urls()
@@ -770,8 +776,7 @@ def test_request_logging_async_with_navigation():
 
             # Navigate to first async page
             firefox.blocking_navigate_and_get_source(test_server.get_url("/async-fetch"), timeout=15)
-            time.sleep(1)
-            firefox.poll_events()
+            _poll_until_url_match(firefox, '/api/data')
 
             # Get URLs from first page
             first_page_urls = firefox.get_fetched_urls()
@@ -782,8 +787,7 @@ def test_request_logging_async_with_navigation():
 
             # Navigate to second async page (XHR)
             firefox.blocking_navigate_and_get_source(test_server.get_url("/async-xhr"), timeout=15)
-            time.sleep(1)
-            firefox.poll_events()
+            _poll_until_url_match(firefox, '/api/text')
 
             # Get URLs after second navigation
             second_page_urls = firefox.get_fetched_urls()
@@ -801,12 +805,7 @@ def test_request_logging_async_with_navigation():
 
             # Navigate to third async page
             firefox.blocking_navigate_and_get_source(test_server.get_url("/async-multiple"), timeout=15)
-            for _ in range(5):
-                firefox.poll_events()
-                time.sleep(0.5)
-
-            # Poll one more time to capture any events that arrived during the last sleep
-            firefox.poll_events()
+            _poll_until_url_match(firefox, '/api/delayed', timeout=10.0)
 
             # After clear, should only have URLs from third page
             third_page_urls = firefox.get_fetched_urls()
@@ -853,9 +852,8 @@ def test_request_logging_async_multiple_tabs_independent():
             tab2.blocking_navigate_and_get_source(test_server.get_url("/async-xhr"), timeout=15)
 
             # Wait for async requests
-            time.sleep(1)
-            firefox.poll_events()
-            tab2.poll_events()
+            _poll_until_url_match(firefox, '/api/data')
+            _poll_until_url_match(tab2, '/api/text')
 
             # Get URLs from both tabs
             tab1_urls = firefox.get_fetched_urls()

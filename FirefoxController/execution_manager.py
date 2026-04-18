@@ -60,10 +60,11 @@ class FirefoxExecutionManager:
                  binary: str = "firefox",
                  host: str = "localhost",
                  port: Optional[int] = None,
-                 websocket_timeout: int = 10,
+                 websocket_timeout: int = 30,
                  headless: bool = False,
                  additional_options: List[str] = None,
-                 profile_dir: str = None):
+                 profile_dir: str = None,
+                 proxy_port: Optional[int] = None):
         """
         Initialize Firefox execution manager.
 
@@ -75,6 +76,8 @@ class FirefoxExecutionManager:
             headless: Run Firefox in headless mode
             additional_options: Additional command line options for Firefox
             profile_dir: Custom profile directory (None for temporary profile)
+            proxy_port: TCP port for the embedded mitmproxy data plane
+                        (None for automatic selection)
         """
         self.binary = binary
         self.host = host
@@ -91,6 +94,14 @@ class FirefoxExecutionManager:
         self.headless = headless
         self.additional_options = additional_options or []
         self.profile_dir = profile_dir
+        # Handle automatic proxy port selection
+        if proxy_port is None:
+            from .utils import find_available_port
+            self.proxy_port = find_available_port()
+            self.log.info("Auto-selected proxy port: {}".format(self.proxy_port))
+        else:
+            self.proxy_port = proxy_port
+        self._proxy_api = None  # Populated during start_firefox()
         self.process = None
         self.ws = None
         self.ws_connection = None
@@ -258,6 +269,27 @@ user_pref("browser.privatebrowsing.autostart", false);  // Disable private brows
 user_pref("browser.cache.disk.enable", true);  // Enable disk cache
 user_pref("browser.cache.memory.enable", true);  // Enable memory cache
 """
+
+        # Inject proxy routing preferences for the mitmproxy data plane
+        if self.proxy_port:
+            user_js_content += """
+// Proxy routing for mitmproxy data plane (injected by FirefoxController)
+user_pref("network.proxy.type", 1);                      // Manual proxy configuration
+user_pref("network.proxy.http", "127.0.0.1");
+user_pref("network.proxy.http_port", {proxy_port});
+user_pref("network.proxy.ssl", "127.0.0.1");
+user_pref("network.proxy.ssl_port", {proxy_port});
+// Allow the proxy to intercept loopback traffic (127.0.0.1 / localhost).
+// Without this, Firefox implicitly bypasses the proxy for loopback addresses.
+user_pref("network.proxy.allow_hijacking_localhost", true);
+// no_proxies_on is intentionally empty — all traffic must flow through the proxy.
+user_pref("network.proxy.no_proxies_on", "");
+// Trust mitmproxy's dynamically-generated HTTPS certificates.
+// The BiDi session uses acceptInsecureCerts=true (same as Selenium/Playwright)
+// which is the primary mechanism.  enterprise_roots is belt-and-suspenders
+// in case the mitmproxy CA was manually installed into the OS cert store.
+user_pref("security.enterprise_roots.enabled", true);
+""".format(proxy_port=self.proxy_port)
 
         with open(user_js_file, 'w') as f:
             f.write(user_js_content)
@@ -459,7 +491,14 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
         else:
             self.log.warning("Could not determine Firefox version. Proceeding anyway.")
 
-        # Create profile if needed
+        # Start the embedded mitmproxy data plane BEFORE Firefox launches
+        # so the proxy is ready to accept connections immediately.
+        if self.proxy_port and self._proxy_api is None:
+            from .proxy_api import start_embedded_proxy_sync
+            self._proxy_api = start_embedded_proxy_sync(self.proxy_port)
+            self.log.info("Embedded proxy started on port {}".format(self.proxy_port))
+
+        # Create profile if needed (proxy prefs are injected into user.js here)
         profile_path = self._create_profile()
 
         # Build command line
@@ -704,7 +743,11 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
             session_response = self._send_message({
                 'method': 'session.new',
                 'params': {
-                    'capabilities': {}
+                    'capabilities': {
+                        'alwaysMatch': {
+                            'acceptInsecureCerts': True,
+                        }
+                    }
                 }
             })
             session_id = session_response['result']['sessionId']
@@ -1372,6 +1415,13 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
             graceful_timeout: Seconds to wait after graceful termination before escalating (default: 20)
             kill_timeout: Seconds to wait after forceful kill before giving up (default: 30)
         """
+        # Step 0: Clean up proxy cache to release memory
+        if getattr(self, '_proxy_api', None):
+            try:
+                self._proxy_api.clear_cache()
+            except Exception:
+                pass
+
         # Step 1: End WebSocket session properly
         try:
             if self.ws_connection:

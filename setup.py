@@ -7,7 +7,7 @@ with open("README.md", "r", encoding="utf-8") as fh:
 
 setup(
     name="FirefoxController",
-    version="0.0.9",
+    version="0.0.10",
     author="FirefoxController",
     author_email="",
     description="Python interface for Firefox Remote Debugging Protocol",
@@ -27,6 +27,7 @@ setup(
     python_requires=">=3.6",
     install_requires=[
         "websockets>=8.1",
+        "mitmproxy",
     ],
     extras_require={
         "dev": [

@@ -131,6 +131,7 @@ class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-type", "application/json")
             self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             response = json.dumps({
                 "status": "success",
@@ -145,6 +146,7 @@ class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-type", "application/json")
             self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             response = json.dumps({
                 "status": "success",
@@ -158,6 +160,7 @@ class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-type", "text/plain")
             self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(b"Plain text async response")
             return
@@ -736,7 +739,7 @@ def create_test_html_files():
 
             // Fetch data after 500ms delay
             setTimeout(function() {
-                fetch('/api/data')
+                fetch('/api/data', {cache: 'no-store'})
                     .then(response => response.json())
                     .then(data => {
                         console.log('Fetched data:', data);
@@ -770,7 +773,7 @@ def create_test_html_files():
             // Make XHR after 500ms delay
             setTimeout(function() {
                 var xhr = new XMLHttpRequest();
-                xhr.open('GET', '/api/text', true);
+                xhr.open('GET', '/api/text?t=' + Date.now(), true);
                 xhr.onload = function() {
                     if (xhr.status === 200) {
                         console.log('XHR response:', xhr.responseText);
@@ -813,7 +816,7 @@ def create_test_html_files():
             }
 
             // Fetch 1: Immediate
-            fetch('/api/data')
+            fetch('/api/data', {cache: 'no-store'})
                 .then(response => response.json())
                 .then(data => {
                     console.log('Fetch 1 data:', data);
@@ -823,7 +826,7 @@ def create_test_html_files():
 
             // Fetch 2: After 500ms
             setTimeout(function() {
-                fetch('/api/text')
+                fetch('/api/text', {cache: 'no-store'})
                     .then(response => response.text())
                     .then(data => {
                         console.log('Fetch 2 data:', data);
@@ -834,7 +837,7 @@ def create_test_html_files():
 
             // Fetch 3: After 1000ms (delayed API)
             setTimeout(function() {
-                fetch('/api/delayed')
+                fetch('/api/delayed', {cache: 'no-store'})
                     .then(response => response.json())
                     .then(data => {
                         console.log('Fetch 3 data:', data);

@@ -35,6 +35,10 @@ from .bidi_types import (
     validate_log_level,
     validate_log_source
 )
+from .proxy_api import (
+    ThreadSafeProxyCacheAPI,
+    start_embedded_proxy_sync
+)
 
 # Main exports
 __all__ = [
@@ -63,7 +67,10 @@ __all__ = [
     'LogLevel',
     'LogSource',
     'validate_log_level',
-    'validate_log_source'
+    'validate_log_source',
+    # Proxy data plane
+    'ThreadSafeProxyCacheAPI',
+    'start_embedded_proxy_sync',
 ]
 
 # Import utility functions from the original firefox_controller.py
