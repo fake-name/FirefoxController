@@ -35,12 +35,17 @@ from .bidi_types import (
     validate_log_level,
     validate_log_source
 )
+
+# Proxy data plane
 from .proxy_api import (
     ThreadSafeProxyCacheAPI,
-    start_embedded_proxy_sync
+    start_embedded_proxy_sync,
 )
 
-# Main exports
+# Import utility functions
+from .utils import setup_logging, main, find_available_port
+
+# Main exports — all names are defined above before __all__ is declared
 __all__ = [
     'FirefoxRemoteDebugInterface',
     'FirefoxExecutionManager',
@@ -72,6 +77,3 @@ __all__ = [
     'ThreadSafeProxyCacheAPI',
     'start_embedded_proxy_sync',
 ]
-
-# Import utility functions from the original firefox_controller.py
-from .utils import setup_logging, main, find_available_port

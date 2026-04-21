@@ -11,6 +11,7 @@ import logging
 import time
 import json
 import base64
+import queue
 from typing import Optional, Dict, Any, List, Union
 
 from .execution_manager import FirefoxExecutionManager
@@ -283,11 +284,9 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             True if navigation was initiated, False otherwise
         """
         try:
-            if "'" in url:
-                # Use double quotes if URL contains single quotes
-                script = 'window.location.href = "{}"'.format(url)
-            else:
-                script = "window.location.href = '{}'".format(url)
+            # Use json.dumps to safely escape the URL for JavaScript
+            safe_url = json.dumps(url)
+            script = "window.location.href = {}".format(safe_url)
 
             result = self.execute_javascript_statement(script)
             return True
@@ -486,12 +485,14 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         """
         try:
             script = """
-                function() {
+                function(targetUrl) {
                     try {
-                        let links = document.querySelectorAll('a[href*="' + arguments[0] + '"]');
-                        if (links.length > 0) {
-                            links[0].click();
-                            return true;
+                        let links = document.querySelectorAll('a[href]');
+                        for (let i = 0; i < links.length; i++) {
+                            if (links[i].href && links[i].href.indexOf(targetUrl) !== -1) {
+                                links[i].click();
+                                return true;
+                            }
                         }
                         return false;
                     } catch (e) {
@@ -575,6 +576,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         try:
             start_time = time.time()
             last_dom_change = time.time()
+            last_signature = None
 
             script = """
                 // Get a simple DOM fingerprint
@@ -583,8 +585,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
                         // Count elements and get some basic info
                         return {
                             elementCount: document.querySelectorAll('*').length,
-                            bodyTextLength: document.body.textContent.length,
-                            timestamp: Date.now()
+                            bodyTextLength: document.body.textContent.length
                         };
                     } catch (e) {
                         return { error: e.message };
@@ -597,13 +598,20 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
                 current_signature = self.execute_javascript_statement(script)
 
                 if current_signature and not current_signature.get("error"):
+                    # Compare with previous signature to detect changes
+                    if last_signature is not None and (
+                        current_signature.get("elementCount") != last_signature.get("elementCount") or
+                        current_signature.get("bodyTextLength") != last_signature.get("bodyTextLength")
+                    ):
+                        # DOM changed — reset the idle timer
+                        last_dom_change = time.time()
+
                     # If DOM hasn't changed for the required time, we're idle
                     if time.time() - last_dom_change >= dom_idle_requirement_secs:
                         return True
 
-                    # Store current signature for comparison
+                    # Store current signature for next comparison
                     last_signature = current_signature
-                    last_dom_change = time.time()
 
                 time.sleep(0.5)  # Check every 500ms
 
@@ -657,7 +665,10 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             try:
                 # Non-blocking get from this tab's queue
                 event = event_queue.get_nowait()
+            except queue.Empty:
+                break
 
+            try:
                 method = event.get("method")
                 self.log.debug("process_events: Got event with method={}".format(method))
 
@@ -668,9 +679,8 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
                     self._handle_response_completed_event(params)
                     events_processed += 1
 
-            except:
-                # Queue is empty
-                break
+            except Exception as e:
+                self.log.warning("Error processing network event: {}".format(e))
 
         if events_processed > 0:
             self.log.debug("process_events: Processed {} network events".format(events_processed))
@@ -1107,7 +1117,10 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             try:
                 # Non-blocking get from this tab's queue
                 event = console_queue.get_nowait()
+            except queue.Empty:
+                break
 
+            try:
                 method = event.get("method")
                 self.log.debug("_process_console_events: Got event with method={}".format(method))
 
@@ -1119,9 +1132,8 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
                     events_processed += 1
                     self.log.debug("Captured console message: {}".format(log_entry))
 
-            except:
-                # Queue is empty
-                break
+            except Exception as e:
+                self.log.warning("Error processing console event: {}".format(e))
 
         if events_processed > 0:
             self.log.debug("_process_console_events: Processed {} console events".format(events_processed))
@@ -1934,7 +1946,10 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
 
         Args:
             key: The key to dispatch (e.g., 'a', 'Enter', 'Backspace', 'Tab')
-            event_type: Type of event ('keydown', 'keyup', or 'keypress')
+            event_type: Type of event:
+                - 'keydown': Press the key down (no release)
+                - 'keyup': Release the key
+                - 'keypress': Full keystroke — emits both keyDown and keyUp
             modifiers: List of modifier keys to hold ('Shift', 'Control', 'Alt', 'Meta')
 
         Returns:

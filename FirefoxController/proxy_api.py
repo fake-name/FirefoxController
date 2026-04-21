@@ -128,6 +128,9 @@ def start_embedded_proxy_sync(port: int = 8080) -> ThreadSafeProxyCacheAPI:
     Returns:
         A :class:`ThreadSafeProxyCacheAPI` instance shared between the daemon
         thread and the calling (main) thread.
+
+    Raises:
+        ImportError: If mitmproxy is not installed.
     """
     api = ThreadSafeProxyCacheAPI()
     t = threading.Thread(

@@ -1,5 +1,33 @@
-/FirefoxController/__pycache__/*.pyc
-test_basic.cpython-312.pyc
-__pycache__
-/FirefoxController.egg-info
-/build
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Eggs
+*.egg-info/
+*.egg
+
+# Build / distribution
+build/
+dist/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Testing
+.pytest_cache/
+htmlcov/
+.coverage
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db

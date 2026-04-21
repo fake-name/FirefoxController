@@ -24,7 +24,7 @@ setup(
         "Topic :: Software Development :: Libraries :: Python Modules",
         "Topic :: Internet :: WWW/HTTP :: Browsers",
     ],
-    python_requires=">=3.6",
+    python_requires=">=3.8",
     install_requires=[
         "websockets>=8.1",
         "mitmproxy",
@@ -36,7 +36,7 @@ setup(
     },
     entry_points={
         "console_scripts": [
-            "firefoxcontroller=FirefoxController.firefox_controller:main",
+            "firefoxcontroller=FirefoxController.utils:main",
             "firefox-patch-webdriver=FirefoxController.webdriver_patch:main",
         ],
     },

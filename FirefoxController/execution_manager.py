@@ -106,7 +106,6 @@ class FirefoxExecutionManager:
         self.ws = None
         self.ws_connection = None
         self.root_actor = None
-        self.log = logging.getLogger("FirefoxController.ExecutionManager")
 
         if self.profile_dir is None:
             self.profile_dir = os.path.expanduser("~/.firefox_controller_profile")
@@ -1193,7 +1192,6 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
         """List available browsing contexts (tabs/windows) using WebDriver BiDi"""
         try:
             message = {
-                "id": self.msg_id + 1,
                 "method": "browsingContext.getTree",
                 "params": {
                     "maxDepth": 0,
@@ -1363,6 +1361,15 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
         """
         try:
             if tab_id in self.tabs:
+                # Send close command to Firefox FIRST, before removing state.
+                # If this fails, our tracking remains consistent.
+                self._send_message({
+                    'method': 'browsingContext.close',
+                    'params': {
+                        'context': tab_id
+                    }
+                })
+
                 # Remove the tab from tracking
                 del self.tabs[tab_id]
                 if tab_id in self.tab_id_map:
@@ -1376,14 +1383,6 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
                         self.browsing_context = first_tab
                     else:
                         self.browsing_context = None
-                
-                # Send close command to Firefox
-                self._send_message({
-                    'method': 'browsingContext.close',
-                    'params': {
-                        'context': tab_id
-                    }
-                })
                 
                 return True
             return False

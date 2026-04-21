@@ -45,7 +45,7 @@ def main():
     args = parser.parse_args()
     
     if args.command == "version":
-        print("FirefoxController v0.1")
+        print("FirefoxController v0.0.10")
         return
     
     elif args.command == "fetch":

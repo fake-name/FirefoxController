@@ -335,11 +335,14 @@ class WebDriverBiDiMixin:
             # Fix common JavaScript syntax errors in object literals
             # WebDriver-BiDi script.evaluate treats {key: value} as a block, not object literal
             # We need to wrap object literals in parentheses: ({key: value})
-
-            # Check if this looks like an object literal that should be wrapped
+            #
+            # Wrapping a block statement in (...) is harmless (returns last value),
+            # so we wrap any {…} expression that doesn't look like a control-flow
+            # block (if/for/while/try/switch).
             if (expression.startswith('{') and expression.endswith('}') and
-                ('title:' in expression or 'url:' in expression or 'elementCount:' in expression)):
-                # Wrap in parentheses to force object literal interpretation
+                not any(expression.lstrip('{').lstrip().startswith(kw)
+                        for kw in ('if ', 'if(', 'for ', 'for(', 'while ', 'while(',
+                                   'try ', 'try{', 'switch ', 'switch('))):
                 expression = '(' + expression + ')'
 
 

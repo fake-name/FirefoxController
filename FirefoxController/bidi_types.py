@@ -305,64 +305,6 @@ def validate_script_result_type(result_type: str) -> str:
         raise BiDiTypeError("Invalid script result type '{}'. Valid types: {}".format(result_type, valid_types))
 
 
-def parse_script_result(response: Dict[str, Any]) -> Any:
-    """
-    Parse and validate script evaluation result from WebDriver-BiDi response.
-    
-    Args:
-        response: WebDriver-BiDi response dictionary
-        
-    Returns:
-        Parsed result
-        
-    Raises:
-        BiDiValidationError: If the response is invalid
-    """
-    # Validate response structure
-    if not isinstance(response, dict):
-        raise BiDiValidationError("Response must be a dictionary")
-    
-    # Check for exception
-    if response.get('type') == 'exception':
-        return None
-    
-    if response.get('type') != 'success':
-        raise BiDiValidationError("Invalid response type: {}".format(response.get('type')))
-    
-    if 'result' not in response:
-        raise BiDiValidationError("Response missing 'result' field")
-    
-    result_obj = response['result']
-    
-    # Handle nested structure for real WebDriver-BiDi responses
-    if isinstance(result_obj, dict) and 'result' in result_obj:
-        result_obj = result_obj['result']
-    
-    # Handle special types
-    if isinstance(result_obj, dict):
-        if result_obj.get('type') == 'undefined':
-            return None
-        elif result_obj.get('type') == 'null':
-            return None
-        elif result_obj.get('type') == 'object':
-            # Handle complex objects
-            if 'value' in result_obj and isinstance(result_obj['value'], list):
-                # Convert array of key-value pairs to dictionary
-                result_dict = {}
-                for key, value_obj in result_obj['value']:
-                    if isinstance(value_obj, dict) and 'value' in value_obj:
-                        result_dict[key] = value_obj['value']
-                    else:
-                        result_dict[key] = value_obj
-                return result_dict
-        elif 'type' in result_obj and 'value' in result_obj:
-            # Handle simple types (string, number, boolean, etc.)
-            return result_obj['value']
-        elif 'value' in result_obj:
-            return result_obj['value']
-    
-    return result_obj
-
 
 def validate_browsing_context_id(context_id: str) -> str:
     """
