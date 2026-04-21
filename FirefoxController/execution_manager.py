@@ -702,7 +702,12 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
                 self.log.info("Connecting to WebDriver BiDi WebSocket (attempt {}/{}): {}".format(
                     attempt + 1, max_retries, ws_url))
 
-                self.ws_connection = connect(ws_url, max_size=64 * 1024 * 1024)
+                self.ws_connection = connect(
+                    ws_url,
+                    max_size    = None,
+                    max_queue   = None,
+                    compression = None,
+                )
 
                 # Initialize the WebDriver BiDi connection
                 self._initialize_bidi_connection()
