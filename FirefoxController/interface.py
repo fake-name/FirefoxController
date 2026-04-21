@@ -672,8 +672,8 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
                 method = event.get("method")
                 self.log.debug("process_events: Got event with method={}".format(method))
 
-                # Check if this is a network.responseCompleted event
-                if method == "network.responseCompleted":
+                # Check if this is a network.responseStarted event
+                if method == "network.responseStarted":
                     params = event.get("params", {})
                     # Process this event (it's already in the right queue for this tab)
                     self._handle_response_completed_event(params)
@@ -722,7 +722,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         return total_processed
 
     def _handle_response_completed_event(self, params: Dict[str, Any]):
-        """Handle a network.responseCompleted event.
+        """Handle a network.responseStarted event.
 
         Extracts the ``X-Mitm-Trace-Id`` injected by the mitmproxy data plane,
         pops the corresponding payload from the thread-safe shared cache, and
@@ -785,7 +785,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
                 }
 
         except Exception as e:
-            self.log.warning("Error handling responseCompleted event: {}".format(e))
+            self.log.warning("Error handling responseStarted event: {}".format(e))
 
     def enable_request_logging(self):
         """
@@ -809,7 +809,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             with self.manager.network_subscription_lock:
                 if not self.manager.network_events_subscribed:
                     # First tab to enable logging - subscribe globally
-                    self.bidi_subscribe(["network.responseCompleted"])
+                    self.bidi_subscribe(["network.responseStarted"])
                     self.manager.network_events_subscribed = True
                     self.log.debug("Subscribed to network events globally")
 
@@ -854,7 +854,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         Set a filter that controls which response bodies are popped from the
         mitmproxy proxy cache.
 
-        When a network.responseCompleted event arrives:
+        When a network.responseStarted event arrives:
         - If filter_func(url) returns True: the body is popped from the proxy
           cache (keyed by ``X-Mitm-Trace-Id``) and stored in the request log.
         - If filter_func(url) returns False: only metadata is recorded (URL,
@@ -898,7 +898,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
 
                 if self.manager.network_logging_refs == 0 and self.manager.network_events_subscribed:
                     # Last tab to disable logging - unsubscribe globally
-                    self.bidi_unsubscribe(["network.responseCompleted"])
+                    self.bidi_unsubscribe(["network.responseStarted"])
                     self.manager.network_events_subscribed = False
                     self.log.debug("Unsubscribed from network events globally")
 

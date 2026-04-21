@@ -966,7 +966,7 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
         Poll WebSocket for events without sending a message (thread-safe).
 
         This reads from the WebSocket and distributes events to per-tab queues.
-        Useful for capturing async events like network.responseCompleted and log.entryAdded.
+        Useful for capturing async events like network.responseStarted and log.entryAdded.
 
         Args:
             timeout: How long to wait for events (seconds)
