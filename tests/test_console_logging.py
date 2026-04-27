@@ -545,7 +545,7 @@ def test_console_logging_multiple_tabs_independent():
             # Generate message on tab2 - should NOT be logged (logging not enabled)
             tab2.execute_javascript_statement('console.log("Tab2 message")')
             time.sleep(0.5)
-            tab2.poll_events()
+            tab2.poll_console_events()
 
             # Check main tab has captured messages
             main_tab_messages = firefox.get_console_messages()

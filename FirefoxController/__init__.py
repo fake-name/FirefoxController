@@ -7,7 +7,7 @@ This package provides a Python interface to control Firefox using its remote deb
 """
 
 # Patch Firefox's libxul.so on import to make WebDriver undetectable
-from .webdriver_patch import WebDriverPatchError, check_and_raise_if_needed
+from .webdriver_patch import WebDriverPatchError, FirefoxPatchError, check_and_raise_if_needed
 # check_and_raise_if_needed()
 
 from .interface import FirefoxRemoteDebugInterface
@@ -36,10 +36,10 @@ from .bidi_types import (
     validate_log_source
 )
 
-# Proxy data plane
-from .proxy_api import (
-    ThreadSafeProxyCacheAPI,
-    start_embedded_proxy_sync,
+# Extension data plane
+from .data_plane import (
+    ResponseCache,
+    start_data_plane,
 )
 
 # Import utility functions
@@ -73,7 +73,7 @@ __all__ = [
     'LogSource',
     'validate_log_level',
     'validate_log_source',
-    # Proxy data plane
-    'ThreadSafeProxyCacheAPI',
-    'start_embedded_proxy_sync',
+    # Extension data plane
+    'ResponseCache',
+    'start_data_plane',
 ]

@@ -64,7 +64,7 @@ class FirefoxExecutionManager:
                  headless: bool = False,
                  additional_options: List[str] = None,
                  profile_dir: str = None,
-                 proxy_port: Optional[int] = None):
+                 data_port: Optional[int] = None):
         """
         Initialize Firefox execution manager.
 
@@ -76,8 +76,8 @@ class FirefoxExecutionManager:
             headless: Run Firefox in headless mode
             additional_options: Additional command line options for Firefox
             profile_dir: Custom profile directory (None for temporary profile)
-            proxy_port: TCP port for the embedded mitmproxy data plane
-                        (None for automatic selection)
+            data_port: TCP port for the extension data plane WebSocket server
+                       (None for automatic selection)
         """
         self.binary = binary
         self.host = host
@@ -94,21 +94,16 @@ class FirefoxExecutionManager:
         self.headless = headless
         self.additional_options = additional_options or []
         self.profile_dir = profile_dir
-        # Handle automatic proxy port selection
-        if proxy_port is None:
-            from .utils import find_available_port
-            self.proxy_port = find_available_port()
-            self.log.info("Auto-selected proxy port: {}".format(self.proxy_port))
-        else:
-            self.proxy_port = proxy_port
-        self._proxy_api = None  # Populated during start_firefox()
+        self.data_port = data_port
+        self._data_plane = None
+        self._data_plane_server = None
         self.process = None
         self.ws = None
         self.ws_connection = None
         self.root_actor = None
 
         if self.profile_dir is None:
-            self.profile_dir = os.path.expanduser("~/.firefox_controller_profile")
+            self.profile_dir = os.path.normpath(os.path.expanduser("~/.firefox_controller_profile"))
         
         # Message ID counter
         self.msg_id = 0
@@ -126,23 +121,18 @@ class FirefoxExecutionManager:
         self.temp_profile = None
 
         # Per-tab event queues for handling asynchronous events
-        self.event_queues = {}  # context_id -> queue.Queue()
+        self.event_queues = {}
         self.event_queues_lock = threading.Lock()
 
         # Thread safety for ExecutionManager (shared across tabs)
-        self.ws_lock = threading.Lock()  # Protects WebSocket send/recv
+        self.ws_lock = threading.Lock()
 
-        # Track global network event subscription (shared across all tabs)
-        self.network_events_subscribed = False
-        self.network_logging_refs = 0  # Count of tabs with logging enabled
-        self.network_subscription_lock = threading.Lock()
-
-        # Track which contexts have logging enabled
+        # Track which contexts have logging enabled (for cache management)
         self.logging_enabled_contexts = set()
         self.logging_contexts_lock = threading.Lock()
 
-        # Track interface instances with logging enabled for automatic polling
-        self._logging_interfaces = []  # List of interface instances
+        # Track interface instances with logging enabled
+        self._logging_interfaces = []
         self._logging_interfaces_lock = threading.Lock()
 
         # Track global console event subscription (shared across all tabs)
@@ -155,11 +145,11 @@ class FirefoxExecutionManager:
         self.console_contexts_lock = threading.Lock()
 
         # Track interface instances with console logging enabled
-        self._console_interfaces = []  # List of interface instances
+        self._console_interfaces = []
         self._console_interfaces_lock = threading.Lock()
 
         # Per-tab console event queues for log.entryAdded events
-        self.console_queues = {}  # context_id -> queue.Queue()
+        self.console_queues = {}
         self.console_queues_lock = threading.Lock()
         
     def _install_ublock_origin(self, profile_path: str):
@@ -208,6 +198,50 @@ class FirefoxExecutionManager:
             self.log.warning("Failed to download uBlock Origin: {}".format(e))
             # Don't raise - extension is optional, continue without it
 
+    def _install_response_capture_extension(self, profile_path: str):
+        """
+        Install the response capture WebExtension into the profile.
+
+        Copies the extension files into a directory named by the extension ID
+        inside the profile's extensions/ directory. Firefox auto-discovers
+        unpacked extensions from directories named by their ID.
+
+        Args:
+            profile_path: Path to the Firefox profile directory
+        """
+        extension_id = "response-capture@firefoxcontroller"
+
+        # Source directory (shipped with the package)
+        package_dir = os.path.dirname(os.path.abspath(__file__))
+        src_ext_dir = os.path.join(package_dir, "extension")
+
+        if not os.path.isdir(src_ext_dir):
+            self.log.warning("Extension source directory not found: {}".format(src_ext_dir))
+            return
+
+        # Destination: extensions/<extension_id>/
+        # Firefox auto-discovers unpacked extensions here.
+        dst_ext_dir = os.path.join(profile_path, "extensions", extension_id)
+
+        # Always rewrite — the port may change between runs
+        if os.path.exists(dst_ext_dir):
+            shutil.rmtree(dst_ext_dir)
+        os.makedirs(dst_ext_dir)
+
+        # Copy extension files
+        for fname in ("manifest.json", "background.js"):
+            src = os.path.join(src_ext_dir, fname)
+            dst = os.path.join(dst_ext_dir, fname)
+            if os.path.exists(src):
+                shutil.copy2(src, dst)
+
+        # Write config.json with the data plane port
+        config_path = os.path.join(dst_ext_dir, "config.json")
+        with open(config_path, 'w') as f:
+            json.dump({"port": self.data_port}, f)
+
+        self.log.info("Installed response capture extension (data plane port: {})".format(self.data_port))
+
     def _create_user_js(self, profile_path: str):
         """
         Create user.js file with cookie persistence preferences.
@@ -251,7 +285,7 @@ user_pref("privacy.clearOnShutdown_v2.siteSettings", false);
 user_pref("privacy.clearOnShutdown_v2.downloads", false);
 user_pref("privacy.clearOnShutdown_v2.sessions", false);
 
-// Disable sanitization completely
+        # Disable sanitization completely
 user_pref("privacy.sanitize.pending", "[]");
 user_pref("privacy.sanitize.timeSpan", 0);
 
@@ -267,28 +301,10 @@ user_pref("network.cookie.cookieBehavior", 0);  // Accept all cookies
 user_pref("browser.privatebrowsing.autostart", false);  // Disable private browsing
 user_pref("browser.cache.disk.enable", true);  // Enable disk cache
 user_pref("browser.cache.memory.enable", true);  // Enable memory cache
-"""
 
-        # Inject proxy routing preferences for the mitmproxy data plane
-        if self.proxy_port:
-            user_js_content += """
-// Proxy routing for mitmproxy data plane (injected by FirefoxController)
-user_pref("network.proxy.type", 1);                      // Manual proxy configuration
-user_pref("network.proxy.http", "127.0.0.1");
-user_pref("network.proxy.http_port", {proxy_port});
-user_pref("network.proxy.ssl", "127.0.0.1");
-user_pref("network.proxy.ssl_port", {proxy_port});
-// Allow the proxy to intercept loopback traffic (127.0.0.1 / localhost).
-// Without this, Firefox implicitly bypasses the proxy for loopback addresses.
-user_pref("network.proxy.allow_hijacking_localhost", true);
-// no_proxies_on is intentionally empty — all traffic must flow through the proxy.
-user_pref("network.proxy.no_proxies_on", "");
-// Trust mitmproxy's dynamically-generated HTTPS certificates.
-// The BiDi session uses acceptInsecureCerts=true (same as Selenium/Playwright)
-// which is the primary mechanism.  enterprise_roots is belt-and-suspenders
-// in case the mitmproxy CA was manually installed into the OS cert store.
-user_pref("security.enterprise_roots.enabled", true);
-""".format(proxy_port=self.proxy_port)
+// Allow unsigned extensions (needed for response-capture extension)
+user_pref("xpinstall.signatures.required", false);
+"""
 
         with open(user_js_file, 'w') as f:
             f.write(user_js_content)
@@ -362,6 +378,10 @@ user_pref("security.enterprise_roots.enabled", true);
         # Install uBlock Origin extension
         self._install_ublock_origin(profile_path)
 
+        # Install response capture extension (if data plane is configured)
+        if self.data_port:
+            self._install_response_capture_extension(profile_path)
+
         # Create prefs.js only if it doesn't exist (allows user customization)
         prefs_file = os.path.join(profile_path, "prefs.js")
         if not os.path.exists(prefs_file):
@@ -387,6 +407,8 @@ user_pref("extensions.enabledScopes", 15);
 // Don't show first-run pages for extensions
 user_pref("extensions.getAddons.showPane", false);
 user_pref("extensions.update.enabled", false);
+// Allow unsigned extensions (needed for response-capture extension)
+user_pref("xpinstall.signatures.required", false);
 
 // Prevent clearing cookies and other data on shutdown
 user_pref("privacy.sanitize.sanitizeOnShutdown", false);
@@ -490,12 +512,53 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
         else:
             self.log.warning("Could not determine Firefox version. Proceeding anyway.")
 
-        # Start the embedded mitmproxy data plane BEFORE Firefox launches
-        # so the proxy is ready to accept connections immediately.
-        if self.proxy_port and self._proxy_api is None:
-            from .proxy_api import start_embedded_proxy_sync
-            self._proxy_api = start_embedded_proxy_sync(self.proxy_port)
-            self.log.info("Embedded proxy started on port {}".format(self.proxy_port))
+        # Start the extension data plane server BEFORE Firefox launches
+        # so the WebSocket is ready when the extension connects.
+        if self._data_plane is None:
+            from .data_plane import start_data_plane
+            self._data_plane, self._data_plane_server, self.data_port = start_data_plane(self.data_port)
+            self.log.info("Data plane started on port {}".format(self.data_port))
+
+        # Check if Firefox needs patching
+        from .webdriver_patch import check_needs_patching, patch_all
+        results = check_needs_patching()
+
+        # omni.ja patch is required for unsigned extensions — abort if it can't be applied
+        omni_result = results.get('omni')
+        if omni_result and omni_result[0]:
+            needs, omni_path, msg = omni_result
+            if omni_path and os.access(omni_path, os.W_OK):
+                try:
+                    from .webdriver_patch import patch_omni_ja
+                    patch_omni_ja(omni_path)
+                    self.log.info("Patched omni.ja for unsigned extension support")
+                    self._clear_firefox_startup_cache()
+                except Exception as e:
+                    raise FirefoxStartupException(
+                        "Failed to patch omni.ja: {}. "
+                        "Unsigned extensions cannot be loaded without this patch. "
+                        "Run with admin/root privileges or: firefox-patch".format(e))
+            else:
+                raise FirefoxStartupException(
+                    "Firefox's omni.ja needs patching for unsigned extensions, "
+                    "but is not writable. "
+                    "Run with admin/root privileges or: firefox-patch")
+
+        # webdriver patch is for stealth only — warn but don't abort
+        wd_result = results.get('webdriver')
+        if wd_result and wd_result[0]:
+            needs, libxul_path, msg = wd_result
+            if libxul_path and os.access(libxul_path, os.W_OK):
+                try:
+                    from .webdriver_patch import patch_libxul
+                    patch_libxul(libxul_path)
+                    self.log.info("Patched libxul for WebDriver stealth")
+                except Exception as e:
+                    self.log.warning("Failed to patch libxul: {}. WebDriver may be detectable.".format(e))
+            else:
+                self.log.warning(
+                    "Firefox's libxul contains 'webdriver' string (detectable by sites). "
+                    "To patch it, run: firefox-patch")
 
         # Create profile if needed (proxy prefs are injected into user.js here)
         profile_path = self._create_profile()
@@ -568,6 +631,39 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
             libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
         except Exception:
             pass  # Not critical if this fails
+
+    def _clear_firefox_startup_cache(self):
+        """Clear Firefox startup caches so omni.ja changes take effect."""
+        import glob
+        cleared = 0
+
+        if IS_WINDOWS:
+            cache_dirs = [
+                os.path.join(os.environ.get("LOCALAPPDATA", ""),
+                             "Mozilla", "Firefox", "Profiles"),
+            ]
+        elif IS_LINUX:
+            cache_dirs = [
+                os.path.expanduser("~/.cache/mozilla/firefox"),
+            ]
+        else:
+            return
+
+        for cache_base in cache_dirs:
+            if not os.path.isdir(cache_base):
+                continue
+            for pattern in ("**/startupCache",):
+                for sc in glob.glob(os.path.join(cache_base, pattern), recursive=True):
+                    if os.path.isdir(sc):
+                        try:
+                            shutil.rmtree(sc)
+                            cleared += 1
+                            self.log.debug("Cleared startup cache: {}".format(sc))
+                        except Exception as e:
+                            self.log.debug("Could not clear {}: {}".format(sc, e))
+
+        if cleared:
+            self.log.info("Cleared {} Firefox startup cache(s)".format(cleared))
 
     def _assign_to_job_object(self):
         """Assign Firefox to a Job Object so it dies when the parent process exits (Windows only).
@@ -928,12 +1024,6 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
                             if context_id:
                                 event_queue = self.get_event_queue_for_context(context_id)
                                 event_queue.put(response)
-                            elif method.startswith("network."):
-                                # No context — route to all logging-enabled contexts
-                                with self.logging_contexts_lock:
-                                    for ctx in self.logging_enabled_contexts:
-                                        event_queue = self.get_event_queue_for_context(ctx)
-                                        event_queue.put(response)
                         # Continue waiting for our response
                         continue
 
@@ -1030,22 +1120,12 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
                                 if "context" in params:
                                     context_id = params["context"]
 
-                                # If we have a context, queue it for that specific tab
                                 if context_id:
                                     event_queue = self.get_event_queue_for_context(context_id)
                                     event_queue.put(response)
                                     events_received += 1
                                 else:
-                                    # No context - route network events to all logging-enabled contexts
-                                    if method.startswith("network."):
-                                        with self.logging_contexts_lock:
-                                            for ctx in self.logging_enabled_contexts:
-                                                event_queue = self.get_event_queue_for_context(ctx)
-                                                event_queue.put(response)
-                                                events_received += 1
-                                        self.log.debug("Routed {} to all logging-enabled contexts".format(method))
-                                    else:
-                                        self.log.debug("Received event without context: {}".format(method))
+                                    self.log.debug("Received event without context: {}".format(method))
                         elif "id" in response:
                             # This is a response to a command - these aren't context-specific
                             # Put in the first available queue or handle separately
@@ -1419,10 +1499,15 @@ user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
             graceful_timeout: Seconds to wait after graceful termination before escalating (default: 20)
             kill_timeout: Seconds to wait after forceful kill before giving up (default: 30)
         """
-        # Step 0: Clean up proxy cache to release memory
-        if getattr(self, '_proxy_api', None):
+        # Step 0: Clean up data plane cache to release memory
+        if getattr(self, '_data_plane', None):
             try:
-                self._proxy_api.clear_cache()
+                self._data_plane.clear_cache()
+            except Exception:
+                pass
+        if getattr(self, '_data_plane_server', None):
+            try:
+                self._data_plane_server.stop()
             except Exception:
                 pass
 

@@ -1,0 +1,24 @@
+{
+  "manifest_version": 2,
+  "name": "FirefoxController Response Capture",
+  "version": "1.0",
+  "description": "Captures HTTP response bodies via StreamFilter and forwards them over WebSocket",
+  "permissions": [
+    "webRequest",
+    "webRequestBlocking",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "applications": {
+    "gecko": {
+      "id": "response-capture@firefoxcontroller"
+    }
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "response-capture@firefoxcontroller"
+    }
+  }
+}

@@ -37,7 +37,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
                  additional_options: List[str] = None,
                  profile_dir: str = None,
                  manager: Optional['FirefoxExecutionManager'] = None,
-                 proxy_port: Optional[int] = None):
+                 data_port: Optional[int] = None):
         """
         Initialize Firefox remote debug interface.
 
@@ -49,8 +49,8 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             additional_options: Additional command line options
             profile_dir: Custom profile directory (None for temporary profile)
             manager: Optional execution manager (for multi-tab support)
-            proxy_port: TCP port for the embedded mitmproxy data plane
-                        (None for automatic selection)
+            data_port: TCP port for the extension data plane WebSocket server
+                       (None for automatic selection)
         """
         if manager:
             # Use the provided manager (for multi-tab support)
@@ -64,7 +64,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
                 headless=headless,
                 additional_options=additional_options,
                 profile_dir=profile_dir,
-                proxy_port=proxy_port,
+                data_port=data_port,
             )
 
         self.log = logging.getLogger("FirefoxController.RemoteDebugInterface")
@@ -73,10 +73,8 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         # The manager tracks all contexts, this interface tracks its own
         self.active_browsing_context = None  # Will be set when associated with a context
 
-        # Request logging state (per-tab, single-threaded)
+        # Request logging state
         self._request_logging_enabled = False
-        self._request_log_cache = {}  # url -> {'url': url, 'mimetype': str, 'content': bytes}
-        self._content_filter = None  # Optional callable(url) -> bool; controls which URLs get body popped
 
         # Console logging state (per-tab)
         self._console_logging_enabled = False
@@ -111,12 +109,12 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             except Exception as e:
                 self.log.debug("Error disabling request logging on exit: {}".format(e))
 
-        # Flush proxy cache to release memory
-        if self.manager._proxy_api:
+        # Flush data plane cache to release memory
+        if self.manager._data_plane:
             try:
-                self.manager._proxy_api.clear_cache()
+                self.manager._data_plane.clear_cache()
             except Exception as e:
-                self.log.debug("Error clearing proxy cache on exit: {}".format(e))
+                self.log.debug("Error clearing data plane cache on exit: {}".format(e))
 
         # Disable console logging if enabled
         if self._console_logging_enabled:
@@ -312,12 +310,6 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         timeout = timeout if timeout is not None else self.default_timeout
 
         try:
-            # Flush orphaned proxy payloads from the previous page before
-            # starting the new navigation.  By this point the caller has had
-            # a chance to poll_events() and consume what they needed.
-            if self.manager._proxy_api:
-                self.manager._proxy_api.clear_cache()
-
             # Use the BiDi method from the mixin, passing timeout
             self.bidi_navigate(url, wait="complete", timeout=timeout)
             return True
@@ -642,8 +634,9 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         """
         Process pending events from this tab's event queue.
 
-        This should be called periodically when request logging is enabled
-        to process network events and capture response data.
+        This is retained for backward compatibility. In the current
+        architecture, response bodies are captured by the WebExtension
+        data plane, so no network event processing is needed here.
 
         Args:
             max_events: Maximum number of events to process in one call
@@ -651,150 +644,35 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         Returns:
             Number of events processed
         """
-        # Only process if logging is enabled for this tab
-        if not self._request_logging_enabled:
-            return 0
-
-        events_processed = 0
-        context = self.active_browsing_context or self.manager.browsing_context
-
-        # Get this tab's event queue
-        event_queue = self.manager.get_event_queue_for_context(context)
-
-        for _ in range(max_events):
-            try:
-                # Non-blocking get from this tab's queue
-                event = event_queue.get_nowait()
-            except queue.Empty:
-                break
-
-            try:
-                method = event.get("method")
-                self.log.debug("process_events: Got event with method={}".format(method))
-
-                # Check if this is a network.responseStarted event
-                if method == "network.responseStarted":
-                    params = event.get("params", {})
-                    # Process this event (it's already in the right queue for this tab)
-                    self._handle_response_completed_event(params)
-                    events_processed += 1
-
-            except Exception as e:
-                self.log.warning("Error processing network event: {}".format(e))
-
-        if events_processed > 0:
-            self.log.debug("process_events: Processed {} network events".format(events_processed))
-
-        return events_processed
+        return 0
 
     def poll_events(self, timeout: float = 0.1) -> int:
         """
-        Poll for new events and process them for ALL tabs.
+        Poll for new events and process them.
 
-        This calls the manager's poll_for_events() to read from WebSocket,
-        then processes network events for ALL tabs that have logging enabled.
+        This is a backward-compatible method. It drains the BiDi WebSocket
+        and processes console events. Response bodies are captured
+        automatically by the WebExtension data plane — no polling is
+        needed for request logging to work.
 
         Args:
             timeout: How long to wait for events (seconds)
 
         Returns:
-            Total number of events processed across all tabs
+            Number of events received from WebSocket
         """
-        # Poll WebSocket for new events (distributes to per-tab queues)
         events_received = self.manager.poll_for_events(timeout)
-        self.log.debug("poll_events: Received {} events from WebSocket".format(events_received))
-
-        # Process events for ALL tabs with logging enabled
-        total_processed = 0
-        with self.manager._logging_interfaces_lock:
-            # Create a copy of the list to avoid holding lock during processing
-            interfaces_to_process = list(self.manager._logging_interfaces)
-
-        for interface in interfaces_to_process:
-            try:
-                processed = interface.process_events()
-                total_processed += processed
-            except Exception as e:
-                self.log.warning("Error processing events for interface: {}".format(e))
-
-        self.log.debug("poll_events: Processed {} total network events across all tabs".format(total_processed))
-
-        return total_processed
-
-    def _handle_response_completed_event(self, params: Dict[str, Any]):
-        """Handle a network.responseStarted event.
-
-        Extracts the ``X-Mitm-Trace-Id`` injected by the mitmproxy data plane,
-        pops the corresponding payload from the thread-safe shared cache, and
-        stores it in the per-tab request log.
-
-        If a content_filter is set (via set_content_filter), only URLs passing
-        the filter have their payload popped from the proxy cache.  Non-matching
-        URLs are recorded as metadata-only (URL and mimetype tracked, body
-        discarded).
-
-        Note: Caller should have already verified this event belongs to our context.
-        """
-        try:
-            # Extract request and response information
-            request_data = params.get("request", {})
-            response_data = params.get("response", {})
-
-            url = response_data.get("url", "")
-            if not url:
-                return
-
-            # Get MIME type and X-Mitm-Trace-Id from response headers
-            mimetype = "application/octet-stream"  # Default
-            trace_id = None
-            headers = response_data.get("headers", [])
-            for header in headers:
-                name = header.get("name", "").lower()
-                if name == "content-type":
-                    mimetype = header.get("value", {}).get("value", mimetype)
-                elif name == "x-mitm-trace-id":
-                    trace_id = header.get("value", {}).get("value")
-
-            # Check content filter — if set and URL doesn't match, skip body pop
-            should_fetch_body = True
-            if self._content_filter is not None:
-                try:
-                    should_fetch_body = self._content_filter(url)
-                except Exception:
-                    should_fetch_body = False
-
-            content = None
-            if should_fetch_body and trace_id and self.manager._proxy_api:
-                # Pop payload from the proxy's thread-safe shared cache
-                content = self.manager._proxy_api.pop_payload(trace_id)
-
-            if content:
-                self._request_log_cache[url] = {
-                    'url': url,
-                    'mimetype': mimetype,
-                    'content': content,
-                }
-                self.log.debug("Cached response for URL: {} ({} bytes)".format(url, len(content)))
-            else:
-                # Metadata only — no body available (filtered out, no trace ID, or
-                # the proxy didn't cache it e.g. streaming/error)
-                self._request_log_cache[url] = {
-                    'url': url,
-                    'mimetype': mimetype,
-                    'content': None,
-                }
-
-        except Exception as e:
-            self.log.warning("Error handling responseStarted event: {}".format(e))
+        return events_received
 
     def enable_request_logging(self):
         """
         Enable request logging for this browsing context.
 
-        This will start capturing all HTTP(s) responses fetched by the browser.
-        Response bodies are captured by the embedded mitmproxy data plane and
-        correlated via the ``X-Mitm-Trace-Id`` header.
-        You must call poll_events() periodically to process captured responses.
+        The WebExtension captures response bodies in-process and forwards
+        them over a WebSocket to the data plane cache. Call
+        get_fetched_urls() / get_content_for_url() to retrieve captured data.
+        Call clear_request_log_cache() periodically to prevent unbounded
+        memory growth.
         """
         if self._request_logging_enabled:
             self.log.warning("Request logging already enabled")
@@ -805,18 +683,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             if not context:
                 raise FirefoxError("No browsing context available")
 
-            # Use global subscription approach for multi-tab support
-            with self.manager.network_subscription_lock:
-                if not self.manager.network_events_subscribed:
-                    # First tab to enable logging - subscribe globally
-                    self.bidi_subscribe(["network.responseStarted"])
-                    self.manager.network_events_subscribed = True
-                    self.log.debug("Subscribed to network events globally")
-
-                self.manager.network_logging_refs += 1
-                self.log.debug("Network logging refs: {}".format(self.manager.network_logging_refs))
-
-            # Register this interface for automatic polling
+            # Register this interface for cache management
             with self.manager._logging_interfaces_lock:
                 if self not in self.manager._logging_interfaces:
                     self.manager._logging_interfaces.append(self)
@@ -825,56 +692,20 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             with self.manager.logging_contexts_lock:
                 self.manager.logging_enabled_contexts.add(context)
 
-            # Clear any stale events from the queue for this context
-            # This ensures we only process events that arrive AFTER logging is enabled
-            event_queue = self.manager.get_event_queue_for_context(context)
-            stale_count = 0
-            while not event_queue.empty():
-                try:
-                    event_queue.get_nowait()
-                    stale_count += 1
-                except:
-                    break
-            if stale_count > 0:
-                self.log.debug("Cleared {} stale events from queue".format(stale_count))
+            # Flush stale data plane cache entries from any prior session
+            if self.manager._data_plane:
+                self.manager._data_plane.clear_cache()
 
-            # Flush stale proxy cache entries from any prior session
-            if self.manager._proxy_api:
-                self.manager._proxy_api.clear_cache()
+            # Wait for the extension to confirm it's connected and capturing
+            if self.manager._data_plane_server:
+                self.manager._data_plane_server.wait_for_extension(timeout=10.0)
 
             self._request_logging_enabled = True
-            self.log.info("Request logging enabled - call poll_events() to process responses")
+            self.log.info("Request logging enabled - response bodies are captured by the extension data plane")
 
         except Exception as e:
             self.log.error("Failed to enable request logging: {}".format(e))
             raise
-
-    def set_content_filter(self, filter_func):
-        """
-        Set a filter that controls which response bodies are popped from the
-        mitmproxy proxy cache via BiDi events.
-
-        When a network.responseStarted event arrives:
-        - If filter_func(url) returns True: the body is popped from the proxy
-          cache (keyed by ``X-Mitm-Trace-Id``) and stored in the request log.
-        - If filter_func(url) returns False: only metadata is recorded (URL,
-          mimetype). The body is discarded.
-        - If filter_func is None: all bodies are popped (default).
-
-        Note: The proxy caches ALL response bodies by URL regardless of this
-        filter. This filter only affects the BiDi event path. Use
-        get_fetched_urls() / get_content_for_url() to access the full proxy
-        cache, or clear_request_log_cache() to free memory.
-
-        Args:
-            filter_func: Callable taking a URL string, returning bool.
-                         None to fetch all bodies (default behavior).
-        """
-        self._content_filter = filter_func
-        if filter_func:
-            self.log.debug("Content filter set")
-        else:
-            self.log.debug("Content filter cleared (fetching all bodies)")
 
     def disable_request_logging(self):
         """
@@ -886,7 +717,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             return
 
         try:
-            # Unregister this interface from automatic polling
+            # Unregister this interface
             with self.manager._logging_interfaces_lock:
                 if self in self.manager._logging_interfaces:
                     self.manager._logging_interfaces.remove(self)
@@ -896,23 +727,9 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             with self.manager.logging_contexts_lock:
                 self.manager.logging_enabled_contexts.discard(context)
 
-            # Use global subscription approach for multi-tab support
-            with self.manager.network_subscription_lock:
-                self.manager.network_logging_refs -= 1
-                self.log.debug("Network logging refs: {}".format(self.manager.network_logging_refs))
-
-                if self.manager.network_logging_refs == 0 and self.manager.network_events_subscribed:
-                    # Last tab to disable logging - unsubscribe globally
-                    self.bidi_unsubscribe(["network.responseStarted"])
-                    self.manager.network_events_subscribed = False
-                    self.log.debug("Unsubscribed from network events globally")
-
-            # Clear local request log cache
-            self._request_log_cache.clear()
-
-            # Flush proxy cache to release server-side memory
-            if self.manager._proxy_api:
-                self.manager._proxy_api.clear_cache()
+            # Flush data plane cache to release memory
+            if self.manager._data_plane:
+                self.manager._data_plane.clear_cache()
 
             self._request_logging_enabled = False
             self.log.info("Request logging disabled")
@@ -928,9 +745,9 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         Returns:
             List of URLs present in the cache
         """
-        if self.manager._proxy_api:
-            return self.manager._proxy_api.get_fetched_urls()
-        return list(self._request_log_cache.keys())
+        if self.manager._data_plane:
+            return self.manager._data_plane.get_fetched_urls()
+        return []
 
     def get_content_for_url(self, url: str) -> Optional[Dict[str, Any]]:
         """
@@ -945,21 +762,13 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
 
         Returns:
             Dictionary with 'url', 'mimetype', and 'content' keys, or None if
-            not found or no body was captured.
+            not found.
         """
-        if self.manager._proxy_api:
-            entries = self.manager._proxy_api.get_content_for_url(url)
+        if self.manager._data_plane:
+            entries = self.manager._data_plane.get_content_for_url(url)
             if entries:
                 return entries[-1]
-
-        entry = self._request_log_cache.get(url)
-        if entry is None:
-            return None
-
-        if not entry.get('content'):
-            return None
-
-        return entry
+        return None
 
     def get_all_content_for_url(self, url: str) -> Optional[List[Dict[str, Any]]]:
         """
@@ -975,28 +784,19 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             List of dictionaries with 'url', 'mimetype', and 'content' keys,
             or None if not found.
         """
-        if self.manager._proxy_api:
-            entries = self.manager._proxy_api.get_content_for_url(url)
-            if entries:
-                return entries
-
-        entry = self._request_log_cache.get(url)
-        if entry is None:
-            return None
-        if not entry.get('content'):
-            return None
-        return [entry]
+        if self.manager._data_plane:
+            return self.manager._data_plane.get_content_for_url(url)
+        return None
 
     def clear_request_log_cache(self):
         """
         Clear the request log cache without disabling logging.
 
         This is useful to prevent unbounded memory growth when navigating
-        to many pages.  Also flushes the proxy's shared memory cache.
+        to many pages. Also flushes the data plane cache.
         """
-        self._request_log_cache.clear()
-        if self.manager._proxy_api:
-            self.manager._proxy_api.clear_cache()
+        if self.manager._data_plane:
+            self.manager._data_plane.clear_cache()
         self.log.debug("Request log cache cleared")
 
     # ========================================================================

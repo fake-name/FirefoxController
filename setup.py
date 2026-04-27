@@ -15,6 +15,9 @@ setup(
     long_description_content_type="text/markdown",
     url="https://github.com/fake-name/FirefoxController",
     packages=find_packages(),
+    package_data={
+        'FirefoxController': ['extension/*'],
+    },
     classifiers=[
         "Programming Language :: Python :: 3",
         "License :: OSI Approved :: BSD License",
@@ -27,7 +30,8 @@ setup(
     python_requires=">=3.8",
     install_requires=[
         "websockets>=8.1",
-        "mitmproxy",
+        "esprima",
+        "escodegen",
     ],
     extras_require={
         "dev": [
@@ -37,7 +41,7 @@ setup(
     entry_points={
         "console_scripts": [
             "firefoxcontroller=FirefoxController.utils:main",
-            "firefox-patch-webdriver=FirefoxController.webdriver_patch:main",
+            "firefox-patch=FirefoxController.webdriver_patch:main",
         ],
     },
 )

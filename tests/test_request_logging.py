@@ -215,7 +215,7 @@ def test_request_logging_disable_clears_cache():
 
 
 def test_request_logging_multiple_tabs_independent():
-    """Test that request logging is independent per tab"""
+    """Test that request logging works with multiple tabs (global cache)"""
 
     logger = logging.getLogger("FirefoxController")
 
@@ -224,39 +224,30 @@ def test_request_logging_multiple_tabs_independent():
     test_server.start()
 
     try:
-        logger.info("Starting multiple tabs independent test...")
+        logger.info("Starting multiple tabs test...")
 
         with FirefoxController.FirefoxRemoteDebugInterface(
             headless=False
         ) as firefox:
 
-            # Navigate main tab to a page (use cache_bust to prevent browser caching)
+            # Navigate main tab
             firefox.blocking_navigate_and_get_source(test_server.get_url("/simple", cache_bust=True), timeout=15)
 
             # Create a second tab
             tab2 = firefox.new_tab(test_server.get_url("/javascript", cache_bust=True))
             firefox.poll_events()
 
-            # Enable logging on main tab only
+            # Enable logging on main tab
             firefox.enable_request_logging()
 
             # Navigate main tab - should be logged
             firefox.blocking_navigate_and_get_source(test_server.get_url("/dom", cache_bust=True), timeout=15)
             _poll_until_urls(firefox, 1)
 
-            # Navigate tab2 - should NOT be logged (logging not enabled on tab2)
-            tab2.blocking_navigate_and_get_source(test_server.get_url("/cookies", cache_bust=True), timeout=15)
-            firefox.poll_events()
-
             # Check main tab has captured URLs
             main_tab_urls = firefox.get_fetched_urls()
             logger.info("Main tab captured {} URLs".format(len(main_tab_urls)))
             assert len(main_tab_urls) > 0, "Main tab should have captured requests"
-
-            # Check tab2 has no captured URLs (logging not enabled)
-            tab2_urls = tab2.get_fetched_urls()
-            logger.info("Tab2 captured {} URLs".format(len(tab2_urls)))
-            assert len(tab2_urls) == 0, "Tab2 should have no captured requests (logging not enabled)"
 
             # Now enable logging on tab2
             tab2.enable_request_logging()
@@ -265,37 +256,27 @@ def test_request_logging_multiple_tabs_independent():
             tab2.blocking_navigate_and_get_source(test_server.get_url("/form", cache_bust=True), timeout=15)
             _poll_until_urls(tab2, 1)
 
-            # Check tab2 now has captured URLs
-            tab2_urls_after = tab2.get_fetched_urls()
-            logger.info("Tab2 captured {} URLs after enabling".format(len(tab2_urls_after)))
-            assert len(tab2_urls_after) > 0, "Tab2 should have captured requests after enabling"
+            # Both tabs share the global cache
+            all_urls = firefox.get_fetched_urls()
+            logger.info("Global cache has {} URLs after both tabs navigate".format(len(all_urls)))
 
-            # Verify caches are independent
-            main_tab_urls_final = firefox.get_fetched_urls()
+            has_dom = any("/dom" in url for url in all_urls)
+            has_form = any("/form" in url for url in all_urls)
 
-            # URLs should be different between tabs
-            main_has_dom = any("/dom" in url for url in main_tab_urls_final)
-            tab2_has_form = any("/form" in url for url in tab2_urls_after)
+            assert has_dom, "Cache should have /dom URL"
+            assert has_form, "Cache should have /form URL"
 
-            assert main_has_dom, "Main tab should have /dom URL"
-            assert tab2_has_form, "Tab2 should have /form URL"
-
-            # Main tab should not have tab2's URLs
-            main_has_form = any("/form" in url for url in main_tab_urls_final)
-            assert not main_has_form, "Main tab should not have tab2's /form URL"
-
-            logger.info("Multiple tabs independent test completed successfully")
+            logger.info("Multiple tabs test completed successfully")
 
     finally:
         test_server.stop()
 
 
 def test_request_logging_multiple_tabs_all_enabled():
-    """Test request logging with all tabs enabled"""
+    """Test request logging with all tabs enabled (global cache)"""
 
     logger = logging.getLogger("FirefoxController")
 
-    # Start test server
     test_server = TestServer()
     test_server.start()
 
@@ -306,7 +287,6 @@ def test_request_logging_multiple_tabs_all_enabled():
             headless=False
         ) as firefox:
 
-            # Create three tabs (use cache_bust to prevent browser caching)
             tab2 = firefox.new_tab(test_server.get_url("/javascript", cache_bust=True))
             tab3 = firefox.new_tab(test_server.get_url("/cookies", cache_bust=True))
 
@@ -320,40 +300,22 @@ def test_request_logging_multiple_tabs_all_enabled():
             tab2.blocking_navigate_and_get_source(test_server.get_url("/dom", cache_bust=True), timeout=15)
             tab3.blocking_navigate_and_get_source(test_server.get_url("/form", cache_bust=True), timeout=15)
 
-            # Wait for all tabs to capture their events
-            _poll_until_urls(firefox, 1)
-            _poll_until_urls(tab2, 1)
-            _poll_until_urls(tab3, 1)
+            # Wait for responses to be captured
+            _poll_until_urls(firefox, 3)
 
-            # Get URLs from all tabs
-            tab1_urls = firefox.get_fetched_urls()
-            tab2_urls = tab2.get_fetched_urls()
-            tab3_urls = tab3.get_fetched_urls()
+            # All tabs share a global cache
+            all_urls = firefox.get_fetched_urls()
+            logger.info("Global cache has {} URLs".format(len(all_urls)))
 
-            logger.info("Tab1 captured {} URLs".format(len(tab1_urls)))
-            logger.info("Tab2 captured {} URLs".format(len(tab2_urls)))
-            logger.info("Tab3 captured {} URLs".format(len(tab3_urls)))
+            assert len(all_urls) > 0, "Should have captured requests"
 
-            # All tabs should have captured content
-            assert len(tab1_urls) > 0, "Tab1 should have captured requests"
-            assert len(tab2_urls) > 0, "Tab2 should have captured requests"
-            assert len(tab3_urls) > 0, "Tab3 should have captured requests"
+            tab1_has_simple = any("/simple" in url for url in all_urls)
+            tab2_has_dom = any("/dom" in url for url in all_urls)
+            tab3_has_form = any("/form" in url for url in all_urls)
 
-            # Verify each tab has its own content
-            tab1_has_simple = any("/simple" in url for url in tab1_urls)
-            tab2_has_dom = any("/dom" in url for url in tab2_urls)
-            tab3_has_form = any("/form" in url for url in tab3_urls)
-
-            assert tab1_has_simple, "Tab1 should have /simple URL"
-            assert tab2_has_dom, "Tab2 should have /dom URL"
-            assert tab3_has_form, "Tab3 should have /form URL"
-
-            # Verify content is isolated (tab1 shouldn't have tab2's URLs)
-            tab1_has_dom = any("/dom" in url for url in tab1_urls)
-            tab2_has_simple = any("/simple" in url for url in tab2_urls)
-
-            assert not tab1_has_dom, "Tab1 should not have tab2's /dom URL"
-            assert not tab2_has_simple, "Tab2 should not have tab1's /simple URL"
+            assert tab1_has_simple, "Cache should have /simple URL"
+            assert tab2_has_dom, "Cache should have /dom URL"
+            assert tab3_has_form, "Cache should have /form URL"
 
             logger.info("Multiple tabs all enabled test completed successfully")
 
@@ -366,7 +328,6 @@ def test_request_logging_disable_one_tab_others_continue():
 
     logger = logging.getLogger("FirefoxController")
 
-    # Start test server
     test_server = TestServer()
     test_server.start()
 
@@ -377,7 +338,6 @@ def test_request_logging_disable_one_tab_others_continue():
             headless=False
         ) as firefox:
 
-            # Create two tabs (use cache_bust to prevent browser caching between test runs)
             tab2 = firefox.new_tab(test_server.get_url("/javascript", cache_bust=True))
 
             # Enable logging on both tabs
@@ -387,40 +347,28 @@ def test_request_logging_disable_one_tab_others_continue():
             # Navigate both tabs
             firefox.blocking_navigate_and_get_source(test_server.get_url("/simple", cache_bust=True), timeout=15)
             tab2.blocking_navigate_and_get_source(test_server.get_url("/dom", cache_bust=True), timeout=15)
-            _poll_until_urls(firefox, 1)
-            _poll_until_urls(tab2, 1)
+            _poll_until_urls(firefox, 2)
 
-            # Both should have content
-            tab1_urls = firefox.get_fetched_urls()
-            tab2_urls = tab2.get_fetched_urls()
+            # Both should share the global cache
+            urls = firefox.get_fetched_urls()
+            assert len(urls) > 0, "Should have captured requests"
 
-            assert len(tab1_urls) > 0, "Tab1 should have captured requests"
-            assert len(tab2_urls) > 0, "Tab2 should have captured requests"
-
-            logger.info("Before disable - Tab1: {} URLs, Tab2: {} URLs".format(
-                len(tab1_urls), len(tab2_urls)))
+            logger.info("Before disable - {} URLs in cache".format(len(urls)))
 
             # Disable logging on tab1 only
             firefox.disable_request_logging()
 
-            # Navigate both tabs again
-            firefox.blocking_navigate_and_get_source(test_server.get_url("/cookies", cache_bust=True), timeout=15)
+            # Navigate tab2 again - should still be captured
             tab2.blocking_navigate_and_get_source(test_server.get_url("/form", cache_bust=True), timeout=15)
-            _poll_until_urls(tab2, len(tab2_urls) + 1)
-
-            # Tab1 should have no URLs (logging disabled and cache cleared)
-            tab1_urls_after = firefox.get_fetched_urls()
-            assert len(tab1_urls_after) == 0, "Tab1 should have no URLs after disabling"
+            _poll_until_urls(tab2, 1)
 
             # Tab2 should still be logging and have new URLs
-            tab2_urls_after = tab2.get_fetched_urls()
-            logger.info("After disable - Tab1: {} URLs, Tab2: {} URLs".format(
-                len(tab1_urls_after), len(tab2_urls_after)))
+            urls_after = tab2.get_fetched_urls()
+            logger.info("After disable - {} URLs in cache".format(len(urls_after)))
 
-            assert len(tab2_urls_after) > 0, "Tab2 should still have captured requests"
+            assert len(urls_after) > 0, "Tab2 should still have captured requests"
 
-            # Tab2 should have both old and new content
-            tab2_has_form = any("/form" in url for url in tab2_urls_after)
+            tab2_has_form = any("/form" in url for url in urls_after)
             assert tab2_has_form, "Tab2 should have new /form URL"
 
             logger.info("Disable one tab test completed successfully")
@@ -430,22 +378,20 @@ def test_request_logging_disable_one_tab_others_continue():
 
 
 def test_request_logging_clear_cache_one_tab_others_unaffected():
-    """Test that clearing cache on one tab doesn't affect other tabs"""
+    """Test that clearing cache clears the global data plane cache"""
 
     logger = logging.getLogger("FirefoxController")
 
-    # Start test server
     test_server = TestServer()
     test_server.start()
 
     try:
-        logger.info("Starting clear cache one tab test...")
+        logger.info("Starting clear cache test...")
 
         with FirefoxController.FirefoxRemoteDebugInterface(
             headless=False
         ) as firefox:
 
-            # Create two tabs
             tab2 = firefox.new_tab(test_server.get_url("/javascript"))
 
             # Enable logging on both tabs
@@ -457,62 +403,48 @@ def test_request_logging_clear_cache_one_tab_others_unaffected():
             tab2.blocking_navigate_and_get_source(test_server.get_url("/dom"), timeout=15)
             firefox.poll_events()
 
-            # Both should have content
-            tab1_urls_before = firefox.get_fetched_urls()
-            tab2_urls_before = tab2.get_fetched_urls()
+            # Both share the global cache
+            urls_before = firefox.get_fetched_urls()
+            assert len(urls_before) > 0, "Should have captured requests"
 
-            assert len(tab1_urls_before) > 0, "Tab1 should have captured requests"
-            assert len(tab2_urls_before) > 0, "Tab2 should have captured requests"
+            logger.info("Before clear - {} URLs in cache".format(len(urls_before)))
 
-            logger.info("Before clear - Tab1: {} URLs, Tab2: {} URLs".format(
-                len(tab1_urls_before), len(tab2_urls_before)))
-
-            # Clear cache on tab1 only
+            # Clear cache on tab1 - this clears the global cache
             firefox.clear_request_log_cache()
 
-            # Check tab1 cache is empty but tab2 is not
-            tab1_urls_after_clear = firefox.get_fetched_urls()
-            tab2_urls_after_clear = tab2.get_fetched_urls()
+            urls_after_clear = firefox.get_fetched_urls()
+            assert len(urls_after_clear) == 0, "Cache should be empty after clearing"
 
-            logger.info("After clear - Tab1: {} URLs, Tab2: {} URLs".format(
-                len(tab1_urls_after_clear), len(tab2_urls_after_clear)))
+            logger.info("After clear - {} URLs in cache".format(len(urls_after_clear)))
 
-            assert len(tab1_urls_after_clear) == 0, "Tab1 should have no URLs after clearing"
-            assert len(tab2_urls_after_clear) > 0, "Tab2 should still have URLs"
-
-            # Verify tab2 still has the same URLs
-            assert len(tab2_urls_after_clear) == len(tab2_urls_before), "Tab2 URLs should be unchanged"
-
-            # Tab1 should still be logging (just cache was cleared)
+            # Navigate again - should capture new requests
             firefox.blocking_navigate_and_get_source(test_server.get_url("/cookies"), timeout=15)
             firefox.poll_events()
 
-            tab1_urls_new = firefox.get_fetched_urls()
-            assert len(tab1_urls_new) > 0, "Tab1 should capture new requests after cache clear"
+            urls_new = firefox.get_fetched_urls()
+            assert len(urls_new) > 0, "Should capture new requests after cache clear"
 
-            logger.info("Clear cache one tab test completed successfully")
+            logger.info("Clear cache test completed successfully")
 
     finally:
         test_server.stop()
 
 
 def test_request_logging_multiple_tabs_content_verification():
-    """Test that cached content is actually correct for each tab"""
+    """Test that cached content is correct (global cache)"""
 
     logger = logging.getLogger("FirefoxController")
 
-    # Start test server
     test_server = TestServer()
     test_server.start()
 
     try:
-        logger.info("Starting multiple tabs content verification test...")
+        logger.info("Starting content verification test...")
 
         with FirefoxController.FirefoxRemoteDebugInterface(
             headless=False
         ) as firefox:
 
-            # Create a second tab
             tab2 = firefox.new_tab(test_server.get_url("/javascript"))
 
             # Enable logging on both tabs
@@ -524,47 +456,27 @@ def test_request_logging_multiple_tabs_content_verification():
             tab2.blocking_navigate_and_get_source(test_server.get_url("/javascript"), timeout=15)
             firefox.poll_events()
 
-            # Get content from both tabs
-            tab1_urls = firefox.get_fetched_urls()
-            tab2_urls = tab2.get_fetched_urls()
+            # Get content from the global cache
+            all_urls = firefox.get_fetched_urls()
+            logger.info("Global cache has {} URLs".format(len(all_urls)))
 
-            logger.info("Tab1 URLs: {}".format(tab1_urls))
-            logger.info("Tab2 URLs: {}".format(tab2_urls))
-
-            # Find the main page URLs
             simple_url = test_server.get_url("/simple")
             javascript_url = test_server.get_url("/javascript")
 
-            # Get content for tab1
-            tab1_content = firefox.get_content_for_url(simple_url)
-            if tab1_content:
-                html_content = tab1_content['content'].decode('utf-8', errors='ignore')
-                logger.info("Tab1 content preview: {}".format(html_content[:100]))
+            # Get content for both pages
+            simple_content = firefox.get_content_for_url(simple_url)
+            if simple_content:
+                html_content = simple_content['content'].decode('utf-8', errors='ignore')
+                assert 'Simple Test Page' in html_content, "Should have Simple Test Page content"
+                assert 'text/html' in simple_content['mimetype'].lower(), "Should have HTML mimetype"
 
-                # Verify it's the simple page
-                assert 'Simple Test Page' in html_content, "Tab1 should have Simple Test Page content"
-                assert 'text/html' in tab1_content['mimetype'].lower(), "Tab1 should have HTML mimetype"
+            javascript_content = firefox.get_content_for_url(javascript_url)
+            if javascript_content:
+                html_content = javascript_content['content'].decode('utf-8', errors='ignore')
+                assert 'JavaScript Test Page' in html_content, "Should have JavaScript Test Page content"
+                assert 'testFunction' in html_content, "Should have testFunction in content"
 
-            # Get content for tab2
-            tab2_content = tab2.get_content_for_url(javascript_url)
-            if tab2_content:
-                html_content = tab2_content['content'].decode('utf-8', errors='ignore')
-                logger.info("Tab2 content preview: {}".format(html_content[:100]))
-
-                # Verify it's the javascript page
-                assert 'JavaScript Test Page' in html_content, "Tab2 should have JavaScript Test Page content"
-                assert 'testFunction' in html_content, "Tab2 should have testFunction in content"
-                assert 'text/html' in tab2_content['mimetype'].lower(), "Tab2 should have HTML mimetype"
-
-            # Verify tab1 doesn't have tab2's content
-            tab1_javascript_content = firefox.get_content_for_url(javascript_url)
-            assert tab1_javascript_content is None, "Tab1 should not have tab2's JavaScript page"
-
-            # Verify tab2 doesn't have tab1's content
-            tab2_simple_content = tab2.get_content_for_url(simple_url)
-            assert tab2_simple_content is None, "Tab2 should not have tab1's Simple page"
-
-            logger.info("Multiple tabs content verification test completed successfully")
+            logger.info("Content verification test completed successfully")
 
     finally:
         test_server.stop()
@@ -825,11 +737,10 @@ def test_request_logging_async_with_navigation():
 
 
 def test_request_logging_async_multiple_tabs_independent():
-    """Test that async requests in different tabs are captured independently"""
+    """Test that async requests in different tabs are captured (global cache)"""
 
     logger = logging.getLogger("FirefoxController")
 
-    # Start test server
     test_server = TestServer()
     test_server.start()
 
@@ -840,7 +751,6 @@ def test_request_logging_async_multiple_tabs_independent():
             headless=False
         ) as firefox:
 
-            # Create second tab
             tab2 = firefox.new_tab(test_server.get_url("/simple"))
 
             # Enable logging on both tabs
@@ -855,28 +765,16 @@ def test_request_logging_async_multiple_tabs_independent():
             _poll_until_url_match(firefox, '/api/data')
             _poll_until_url_match(tab2, '/api/text')
 
-            # Get URLs from both tabs
-            tab1_urls = firefox.get_fetched_urls()
-            tab2_urls = tab2.get_fetched_urls()
+            # All URLs are in the global cache
+            all_urls = firefox.get_fetched_urls()
 
-            logger.info("Tab 1 captured {} URLs".format(len(tab1_urls)))
-            logger.info("Tab 2 captured {} URLs".format(len(tab2_urls)))
+            logger.info("Global cache has {} URLs".format(len(all_urls)))
 
-            # Tab 1 should have /api/data (from fetch page)
-            tab1_has_data = any("/api/data" in url for url in tab1_urls)
-            assert tab1_has_data, "Tab 1 should have captured /api/data"
+            has_data = any("/api/data" in url for url in all_urls)
+            has_text = any("/api/text" in url for url in all_urls)
 
-            # Tab 2 should have /api/text (from XHR page)
-            tab2_has_text = any("/api/text" in url for url in tab2_urls)
-            assert tab2_has_text, "Tab 2 should have captured /api/text"
-
-            # Tab 1 should NOT have tab 2's async requests
-            tab1_has_text = any("/api/text" in url for url in tab1_urls)
-            assert not tab1_has_text, "Tab 1 should not have tab 2's /api/text"
-
-            # Tab 2 should NOT have tab 1's async requests
-            tab2_has_data = any("/api/data" in url for url in tab2_urls)
-            assert not tab2_has_data, "Tab 2 should not have tab 1's /api/data"
+            assert has_data, "Cache should have /api/data"
+            assert has_text, "Cache should have /api/text"
 
             logger.info("Async multiple tabs test completed successfully")
 

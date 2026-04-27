@@ -52,6 +52,12 @@ def test_utility_functions_import():
     assert setup_logging is not None
     assert main is not None
 
+def test_data_plane_import():
+    """Test that data plane classes can be imported"""
+    from FirefoxController import ResponseCache, start_data_plane
+    assert ResponseCache is not None
+    assert start_data_plane is not None
+
 def test_interface_methods():
     """Test that the interface has all expected methods"""
     from FirefoxController import FirefoxRemoteDebugInterface
