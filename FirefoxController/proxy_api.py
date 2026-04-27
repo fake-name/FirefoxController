@@ -32,12 +32,13 @@ log = logging.getLogger("FirefoxController.ProxyAPI")
 class ThreadSafeProxyCacheAPI:
     """Shared memory cache bridging the async mitmproxy thread and the sync driver.
 
-    This class doubles as a mitmproxy *addon* (via its ``response`` method) and
+    This class doubles as a mitmproxy *addon* (via its `response` method) and
     as the synchronous API consumed by the Control Plane thread.
     """
 
     def __init__(self):
         self._cache: Dict[str, bytes] = {}
+        self._url_cache: Dict[str, list] = {}
         self._lock = threading.Lock()  # Bridges the Sync/Async gap safely
 
     # ------------------------------------------------------------------
@@ -50,8 +51,11 @@ class ThreadSafeProxyCacheAPI:
         * Generates a unique ``X-Mitm-Trace-Id`` and injects it into the
           response headers returning to the browser.
         * Decodes the response body (handles gzip/brotli) and stores it in
-          the thread-safe shared cache keyed by the trace ID.
+          the thread-safe shared cache keyed by both trace ID and URL.
+        * Multiple responses for the same URL are accumulated (not overwritten)
+          so the consumer can inspect all variants.
         * Skips streaming responses and errored flows.
+        * Call clear_cache() periodically to prevent unbounded memory growth.
         """
         # Ignore streaming media and failed requests
         if flow.response is None or flow.response.stream or flow.error:
@@ -60,15 +64,35 @@ class ThreadSafeProxyCacheAPI:
         trace_id = str(uuid.uuid4())
         flow.response.headers["x-mitm-trace-id"] = trace_id
 
+        url = flow.request.url
+        mimetype = flow.response.headers.get("content-type", "")
+
         # get_content(strict=False) decodes gzip/brotli to raw bytes
         content = flow.response.get_content(strict=False)
         if content:
-            with self._lock:  # Safely write to shared memory
+            with self._lock:
                 self._cache[trace_id] = content
+                entry = {
+                    'url': url,
+                    'mimetype': mimetype,
+                    'content': content
+                }
+                if url not in self._url_cache:
+                    self._url_cache[url] = [entry]
+                else:
+                    self._url_cache[url].append(entry)
 
     # ------------------------------------------------------------------
     # SYNC EXECUTION — Called by the Main Thread (Control Plane driver)
     # ------------------------------------------------------------------
+
+    def get_fetched_urls(self):
+        with self._lock:
+            return list(self._url_cache.keys())
+
+    def get_content_for_url(self, url: str):
+        with self._lock:
+            return self._url_cache.get(url)
 
     def pop_payload(self, trace_id: str) -> Optional[bytes]:
         """Extract and IMMEDIATELY delete a cached payload to free memory.
@@ -87,6 +111,7 @@ class ThreadSafeProxyCacheAPI:
         """Wipe the entire cache — used on navigation or shutdown."""
         with self._lock:
             self._cache.clear()
+            self._url_cache.clear()
 
     def get_cache_size(self) -> int:
         """Return the number of entries currently in the cache (diagnostic)."""

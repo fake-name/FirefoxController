@@ -852,7 +852,7 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
     def set_content_filter(self, filter_func):
         """
         Set a filter that controls which response bodies are popped from the
-        mitmproxy proxy cache.
+        mitmproxy proxy cache via BiDi events.
 
         When a network.responseStarted event arrives:
         - If filter_func(url) returns True: the body is popped from the proxy
@@ -860,6 +860,11 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         - If filter_func(url) returns False: only metadata is recorded (URL,
           mimetype). The body is discarded.
         - If filter_func is None: all bodies are popped (default).
+
+        Note: The proxy caches ALL response bodies by URL regardless of this
+        filter. This filter only affects the BiDi event path. Use
+        get_fetched_urls() / get_content_for_url() to access the full proxy
+        cache, or clear_request_log_cache() to free memory.
 
         Args:
             filter_func: Callable taking a URL string, returning bool.
@@ -923,15 +928,17 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
         Returns:
             List of URLs present in the cache
         """
+        if self.manager._proxy_api:
+            return self.manager._proxy_api.get_fetched_urls()
         return list(self._request_log_cache.keys())
 
     def get_content_for_url(self, url: str) -> Optional[Dict[str, Any]]:
         """
         Get the cached content for a specific URL.
 
-        Response bodies are populated by the mitmproxy data plane via the
-        ``X-Mitm-Trace-Id`` correlation.  If the body was not captured
-        (filtered out, streaming, or errored), this returns None.
+        If multiple responses were captured for the same URL (e.g. different
+        query parameters or repeated fetches), the most recent response is
+        returned. Use get_all_content_for_url() to retrieve all variants.
 
         Args:
             url: The URL to get content for
@@ -940,15 +947,45 @@ class FirefoxRemoteDebugInterface(WebDriverBiDiMixin):
             Dictionary with 'url', 'mimetype', and 'content' keys, or None if
             not found or no body was captured.
         """
+        if self.manager._proxy_api:
+            entries = self.manager._proxy_api.get_content_for_url(url)
+            if entries:
+                return entries[-1]
+
         entry = self._request_log_cache.get(url)
         if entry is None:
             return None
 
-        # If body was not captured, return None so callers know it's bad
         if not entry.get('content'):
             return None
 
         return entry
+
+    def get_all_content_for_url(self, url: str) -> Optional[List[Dict[str, Any]]]:
+        """
+        Get all cached responses for a specific URL.
+
+        When the same URL is requested multiple times (e.g. with different
+        content each time), all captured responses are returned in order.
+
+        Args:
+            url: The URL to get content for
+
+        Returns:
+            List of dictionaries with 'url', 'mimetype', and 'content' keys,
+            or None if not found.
+        """
+        if self.manager._proxy_api:
+            entries = self.manager._proxy_api.get_content_for_url(url)
+            if entries:
+                return entries
+
+        entry = self._request_log_cache.get(url)
+        if entry is None:
+            return None
+        if not entry.get('content'):
+            return None
+        return [entry]
 
     def clear_request_log_cache(self):
         """
